@@ -8,6 +8,8 @@
 
 > 仓库里**不含**模型权重和参考音频——那些要你自己放，用 `config.json` 指过去。
 
+![界面](docs/screenshot.jpg)
+
 ## 环境要求
 
 - Windows 10 / 11
