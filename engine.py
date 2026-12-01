@@ -30,15 +30,15 @@ CONFIG_PATH = os.path.join(ROOT, "config.json")
 CONFIG_EXAMPLE = os.path.join(ROOT, "config.example.json")
 SERVER_LOG = os.path.join(ROOT, "gsv-server.log")
 
-# 这些路径都可以在 config.json 里改；这里只是「在本机跑通过」的默认值
+# 机器相关的路径默认留空：必须自己填 config.json（照 config.example.json 抄一份）
 DEFAULT_CONFIG = {
-    "gsv_dir": r"E:\gs\v2pro",
+    "gsv_dir": "",
     "python_exe": "",          # 空 = 用 <gsv_dir>\runtime\python.exe
     "gsv_temp": "",            # 空 = 用 <app>\.gsv-temp
-    "gpt_weights": r"E:\gs\v2pro\GPT_weights_v2Pro\elysia-e6.ckpt",
-    "sovits_weights": r"E:\gs\v2pro\SoVITS_weights_v2Pro\elysia_e6_s300.pth",
-    "ref_audio": r"E:\gs\ref\elysia_ref_145.wav",
-    "prompt_text": "嗨，想我了吗？不论何时何地。",
+    "gpt_weights": "",
+    "sovits_weights": "",
+    "ref_audio": "",
+    "prompt_text": "",
     "text_lang": "zh",
     "prompt_lang": "zh",
     "top_k": 15,
@@ -60,13 +60,16 @@ def _expand(p):
 
 def gsv_dir(cfg=None):
     cfg = cfg or load_config()
-    return _expand(cfg.get("gsv_dir") or DEFAULT_CONFIG["gsv_dir"])
+    return _expand(cfg.get("gsv_dir") or "")
 
 
 def runtime_py(cfg=None):
     cfg = cfg or load_config()
     p = cfg.get("python_exe")
-    return _expand(p) if p else os.path.join(gsv_dir(cfg), "runtime", "python.exe")
+    if p:
+        return _expand(p)
+    d = gsv_dir(cfg)
+    return os.path.join(d, "runtime", "python.exe") if d else ""
 
 
 def gsv_temp(cfg=None):
@@ -79,16 +82,21 @@ def check_paths(cfg=None):
     """返回「还没配好」的清单，空列表表示能开工了。"""
     cfg = cfg or load_config()
     miss = []
+    if not cfg.get("gsv_dir"):
+        miss.append("gsv_dir：没填（指向 GPT-SoVITS v2Pro 根目录，里面有 api_v2.py）")
     for key, label in (("gpt_weights", "GPT 权重"), ("sovits_weights", "SoVITS 权重"),
                        ("ref_audio", "参考音频")):
         p = _expand(cfg.get(key) or "")
-        if not p or not os.path.exists(p):
-            miss.append("%s：%s" % (label, p or "没填"))
-    api = os.path.join(gsv_dir(cfg), "api_v2.py")
-    if not os.path.exists(api):
-        miss.append("GSV 目录：%s（没有 api_v2.py）" % gsv_dir(cfg))
-    if not os.path.exists(runtime_py(cfg)):
-        miss.append("GSV 的 python：%s" % runtime_py(cfg))
+        if not p:
+            miss.append("%s：没填" % label)
+        elif not os.path.exists(p):
+            miss.append("%s：%s（文件不存在）" % (label, p))
+    d = gsv_dir(cfg)
+    if d and not os.path.exists(os.path.join(d, "api_v2.py")):
+        miss.append("GSV 目录：%s（没有 api_v2.py）" % d)
+    py = runtime_py(cfg)
+    if py and not os.path.exists(py):
+        miss.append("GSV 的 python：%s（不存在）" % py)
     return miss
 
 
@@ -623,18 +631,21 @@ def save_kept(result):
 # ---------------------------------------------------------------- 保留列表
 
 def list_saved():
+    """保留区的所有音频。目录是 保留\\日期\\分组\\*.wav，所以要递归。"""
     items = []
     if not os.path.isdir(KEPT):
         return items
-    for day in sorted(os.listdir(KEPT), reverse=True):
-        d = os.path.join(KEPT, day)
-        if not os.path.isdir(d):
-            continue
-        for fn in sorted(os.listdir(d), reverse=True):
+    for root, dirs, files in os.walk(KEPT):
+        rel = os.path.relpath(root, KEPT)
+        parts = [] if rel == "." else rel.split(os.sep)
+        day = parts[0] if parts else ""
+        group = parts[1] if len(parts) > 1 else ""
+        for fn in files:
             if not fn.lower().endswith(".wav"):
                 continue
-            p = os.path.join(d, fn)
-            info = {"rel": os.path.relpath(p, ROOT).replace("\\", "/"), "name": fn, "day": day}
+            p = os.path.join(root, fn)
+            info = {"rel": os.path.relpath(p, ROOT).replace("\\", "/"), "name": fn,
+                    "day": day, "group": group, "path": p}
             j = os.path.splitext(p)[0] + ".json"
             if os.path.exists(j):
                 try:
@@ -642,7 +653,11 @@ def list_saved():
                         side = json.load(f)
                     info["text"] = side.get("text", "")
                     info["duration"] = side.get("duration", 0)
-                    info["tones"] = sorted({s["tone"] for s in side.get("sentences", [])})
+                    tones_ = side.get("sentences") or side.get("tones") or []
+                    if tones_ and isinstance(tones_[0], dict):
+                        info["tones"] = sorted({s.get("tone", "") for s in tones_} - {""})
+                    else:
+                        info["tones"] = sorted(set(tones_))
                 except Exception:
                     pass
             if "duration" not in info:
@@ -651,7 +666,12 @@ def list_saved():
                         info["duration"] = round(w.getnframes() / float(w.getframerate()), 2)
                 except Exception:
                     info["duration"] = 0
+            try:
+                info["mtime"] = os.path.getmtime(p)
+            except Exception:
+                info["mtime"] = 0
             items.append(info)
+    items.sort(key=lambda x: x.get("mtime", 0), reverse=True)
     return items[:500]
 
 

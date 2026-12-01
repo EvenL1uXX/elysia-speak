@@ -2,7 +2,7 @@
 """爱莉希雅 · 试音台（长文本版）
 
 贴 md / txt → 自动切段 → 逐段合成 → 分段试听 → 挑满意的保存。
-不联网、不调用云端接口，音色来自本机 E:\\gs\\v2pro 的 GPT-SoVITS v2Pro。
+不联网、不调用云端接口，音色来自你本地部署的 GPT-SoVITS v2Pro（路径在 config.json 里配）。
 """
 import os
 import queue
@@ -430,6 +430,7 @@ class App:
         self.epoch = tk.StringVar(value=self._epoch_of(self.cfg["sovits_weights"]))
         ttk.Combobox(epo, textvariable=self.epoch, width=6, state="readonly",
                      values=["e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8"]).pack(side="left")
+        field("GSV 目录", "gsv_dir")
         field("GPT 权重", "gpt_weights")
         field("SoVITS 权重", "sovits_weights")
         field("参考音频", "ref_audio")
@@ -984,6 +985,19 @@ class App:
         os.makedirs(d, exist_ok=True)
         return d
 
+    def _write_sidecar(self, dst, title, text, duration, tones, sentences=0, chunks=0):
+        import json as _json
+        side = {
+            "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "title": title, "text": text, "duration": duration,
+            "tones": tones, "sentences": sentences, "chunks": chunks,
+        }
+        try:
+            with open(os.path.splitext(dst)[0] + ".json", "w", encoding="utf-8") as f:
+                _json.dump(side, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
     def save_all(self):
         if not self.result:
             messagebox.showinfo("还没有", "先合成一遍呀。")
@@ -995,13 +1009,20 @@ class App:
         out = self._kept_dir(title)
         n = 0
         for p in self.result["paragraphs"]:
-            shutil.copyfile(p["path"], os.path.join(out, p["name"]))
-            side = os.path.splitext(p["path"])[0] + ".json"
+            dst = os.path.join(out, p["name"])
+            shutil.copyfile(p["path"], dst)
+            self._write_sidecar(dst, p["title"], p["text"], p["duration"],
+                                p["tones"], p["sentences"], p["chunks"])
             n += 1
         # 全文一条
         full = os.path.join(out, "全文.wav")
         try:
             engine.merge_paragraphs(self.result["paragraphs"], full)
+            self._write_sidecar(full, "%s（全文）" % (title or "全文"),
+                                "".join(p["text"] for p in self.result["paragraphs"]),
+                                self.result["total_seconds"],
+                                sorted({t for p in self.result["paragraphs"] for t in p["tones"]}),
+                                self.result["sentences"], 0)
         except Exception as e:
             self.log("全文拼接失败：%s" % e)
         self.log("保存了 %d 段到 %s" % (n, out))
@@ -1019,9 +1040,18 @@ class App:
         if not path:
             return
         import shutil
-        title = self.plan["paragraphs"][n]["title"] if self.plan else None
+        para = None
+        for p in self.result["paragraphs"]:
+            if p["index"] == n:
+                para = p
+                break
+        title = para["title"] if para else None
         out = self._kept_dir(title)
-        shutil.copyfile(path, os.path.join(out, os.path.basename(path)))
+        dst = os.path.join(out, os.path.basename(path))
+        shutil.copyfile(path, dst)
+        if para:
+            self._write_sidecar(dst, para["title"], para["text"], para["duration"],
+                                para["tones"], para["sentences"], para["chunks"])
         self.log("保存第 %d 段 → %s" % (n + 1, out))
         self.refresh_kept()
 
@@ -1064,16 +1094,25 @@ class App:
 
     # ------------------------------------------------------------ 设置
     def save_settings(self):
-        cfg = engine.load_config()
+        old = engine.load_config()
+        cfg = dict(old)
         cfg.update({k: v.get().strip() for k, v in self._entries.items()})
         ep = self.epoch.get()
         n = int(ep[1:])
-        cfg["gpt_weights"] = r"E:\gs\v2pro\GPT_weights_v2Pro\elysia-%s.ckpt" % ep
-        cfg["sovits_weights"] = r"E:\gs\v2pro\SoVITS_weights_v2Pro\elysia_e%d_s%d.pth" % (n, n * 50)
+        # 只有「换了轮次」才按命名约定重写两条路径；手填的路径不会被覆盖
+        if ep != self._epoch_of(old.get("sovits_weights", "")):
+            base = engine.gsv_dir(cfg)
+            if base:
+                cfg["gpt_weights"] = os.path.join(base, "GPT_weights_v2Pro", "elysia-%s.ckpt" % ep)
+                cfg["sovits_weights"] = os.path.join(
+                    base, "SoVITS_weights_v2Pro", "elysia_e%d_s%d.pth" % (n, n * 50))
+                self.log("轮次切到 %s，路径按命名约定重写" % ep)
+            else:
+                self.log("没填 gsv_dir，轮次只改选项不改路径")
         engine.save_config(cfg)
         self.cfg = cfg
         engine._loaded["gpt"] = engine._loaded["sovits"] = None
-        self.log("设置已保存（%s）" % ep)
+        self.log("设置已保存")
         self.set_status("设置已保存", True)
 
     def reload_model(self):

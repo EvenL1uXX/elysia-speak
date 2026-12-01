@@ -1,16 +1,17 @@
 {
-  "_说明": "复制这份为 config.json 再改。路径都支持相对路径和环境变量（%USERPROFILE% 之类）。",
+  "_说明": "复制这份为 config.json 再改。路径支持相对路径和环境变量（%USERPROFILE% 之类）。",
   "_说明2": "gsv_dir 指向 GPT-SoVITS v2Pro 的根目录（里面要有 api_v2.py 和 runtime\\python.exe）。",
-  "_说明3": "gpt_weights / sovits_weights 是你训练出来的模型；ref_audio 是 3~10 秒的参考音频，prompt_text 必须是这段音频的原话。",
-  "_说明4": "python_exe、gsv_temp 留空就用默认（<gsv_dir>\\runtime\\python.exe 和 <app>\\.gsv-temp）。",
+  "_说明3": "gpt_weights / sovits_weights 是你训练出来的模型；ref_audio 是 3~10 秒的参考音频。",
+  "_说明4": "prompt_text 必须是 ref_audio 里说的那句原话，一字不差——写错音色就不对，且不会报错。",
+  "_说明5": "python_exe、gsv_temp 留空就用默认（<gsv_dir>\\runtime\\python.exe 和 <程序目录>\\.gsv-temp）。",
 
-  "gsv_dir": "E:\\gs\\v2pro",
+  "gsv_dir": "D:\\GPT-SoVITS\\v2Pro",
   "python_exe": "",
   "gsv_temp": "",
 
-  "gpt_weights": "E:\\gs\\v2pro\\GPT_weights_v2Pro\\your-model.ckpt",
-  "sovits_weights": "E:\\gs\\v2pro\\SoVITS_weights_v2Pro\\your-model.pth",
-  "ref_audio": "E:\\gs\\ref\\your_ref.wav",
+  "gpt_weights": "D:\\GPT-SoVITS\\v2Pro\\GPT_weights_v2Pro\\your-model.ckpt",
+  "sovits_weights": "D:\\GPT-SoVITS\\v2Pro\\SoVITS_weights_v2Pro\\your-model.pth",
+  "ref_audio": "D:\\voices\\your_ref.wav",
   "prompt_text": "参考音频里说的那句话，一字不差地抄在这里。",
 
   "text_lang": "zh",
