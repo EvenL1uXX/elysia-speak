@@ -1,0 +1,35 @@
+MIT License
+
+Copyright (c) 2026 EvenL1uXX
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---------------------------------------------------------------------------
+
+关于模型与音频素材
+
+本许可证只覆盖这个仓库里的代码（app.pyw / engine.py / textproc.py / tones.py
+等）。仓库里**不包含**任何语音模型权重（.ckpt / .pth）、参考音频或合成结果。
+
+- GPT-SoVITS 本体：https://github.com/RVC-Boss/GPT-SoVITS ，按其自身许可证使用。
+- 本项目的默认配置指向「爱莉希雅」的音色模型。角色「爱莉希雅」及其相关名称、
+  形象、原声素材的权利属于米哈游（miHoYo）。使用者需要自行取得合法的训练素材，
+  并自行承担由此产生的权利问题；仓库作者不提供、也不分发任何角色素材。
+- 用它合成并公开发布内容前，请确认你所在地区关于声音克隆与角色演绎的法律要求，
+  并尽量标明这是 AI 合成音。

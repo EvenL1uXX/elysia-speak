@@ -1,0 +1,30 @@
+# ---- 本机配置（含绝对路径与参考音频路径） ----
+config.json
+
+# ---- 生成的音频与缓存 ----
+临时/
+保留/
+.gsv-temp/
+
+# ---- 日志与崩溃记录 ----
+*.log
+app-crash.log
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# ---- 临时文件 ----
+*.tmp
+~$*
