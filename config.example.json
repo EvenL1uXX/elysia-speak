@@ -4,6 +4,7 @@
   "_说明3": "gpt_weights / sovits_weights 是你训练出来的模型；ref_audio 是 3~10 秒的参考音频。",
   "_说明4": "prompt_text 必须是 ref_audio 里说的那句原话，一字不差——写错音色就不对，且不会报错。",
   "_说明5": "python_exe、gsv_temp 留空就用默认（<gsv_dir>\\runtime\\python.exe 和 <程序目录>\\.gsv-temp）。",
+  "_说明6": "stop_server_on_exit 为 true 时，退出试音台会自动关闭由本程序拉起的 GSV 后端以释放显存。",
 
   "gsv_dir": "D:\\GPT-SoVITS\\v2Pro",
   "python_exe": "",
@@ -22,5 +23,6 @@
   "speed": 1.0,
   "gain_db": 0.0,
   "fragment_interval": 0.3,
-  "repetition_penalty": 1.35
+  "repetition_penalty": 1.35,
+  "stop_server_on_exit": true
 }

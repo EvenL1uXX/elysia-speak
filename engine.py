@@ -3,13 +3,16 @@
 
 不联网、不调用任何云端接口。9880 没起来就自己拉起一个。
 """
+import hashlib
 import io
 import json
 import os
 import re
 import socket
 import subprocess
+import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import wave
@@ -48,10 +51,13 @@ DEFAULT_CONFIG = {
     "gain_db": 0.0,
     "fragment_interval": 0.30,
     "repetition_penalty": 1.35,
+    "stop_server_on_exit": True,
 }
 
 _loaded = {"gpt": None, "sovits": None}
-_lock_ready = None  # threading.Lock, set by app
+_lock_ready = threading.Lock()
+_server_proc = None
+_last_config_error = None
 
 
 def _expand(p):
@@ -100,20 +106,38 @@ def check_paths(cfg=None):
     return miss
 
 
+def get_config_error():
+    """返回最近一次 load_config() 遇到的错误说明，无错返回 None。"""
+    return _last_config_error
+
+
 def load_config():
+    global _last_config_error
+    _last_config_error = None
     cfg = dict(DEFAULT_CONFIG)
     if os.path.exists(CONFIG_PATH):
         try:
-            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                cfg.update(json.load(f))
-        except Exception:
-            pass
+            with open(CONFIG_PATH, "r", encoding="utf-8-sig") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                _last_config_error = "config.json 顶层必须是 JSON 对象（{...}），已暂用默认配置。"
+            else:
+                cfg.update(data)
+        except json.JSONDecodeError as e:
+            _last_config_error = (
+                "config.json 第 %d 行第 %d 列格式有误：%s\n"
+                "常见原因：行尾多了逗号，或 Windows 路径的反斜杠没写成双斜杠（\\\\）。"
+            ) % (e.lineno, e.colno, e.msg)
+        except OSError as e:
+            _last_config_error = "无法读取 config.json：%s" % e
     return cfg
 
 
 def save_config(cfg):
+    global _last_config_error
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
+    _last_config_error = None
 
 
 # ---------------------------------------------------------------- server
@@ -124,7 +148,24 @@ def port_open(timeout=0.4):
         return s.connect_ex((API_HOST, API_PORT)) == 0
 
 
+def _tail_server_log(max_lines=18):
+    if not os.path.exists(SERVER_LOG):
+        return ""
+    try:
+        with open(SERVER_LOG, "r", encoding="utf-8", errors="replace") as f:
+            lines = [ln.rstrip() for ln in f.readlines() if ln.strip()]
+        return "\n".join(lines[-max_lines:])
+    except Exception:
+        return ""
+
+
+def server_owned():
+    """当前是否有由本程序拉起且仍在运行的 GSV 子进程。"""
+    return _server_proc is not None and _server_proc.poll() is None
+
+
 def ensure_server(log, cfg=None):
+    global _server_proc
     cfg = cfg or load_config()
     if port_open():
         log("GSV 服务已在 9880 上跑着")
@@ -142,15 +183,18 @@ def ensure_server(log, cfg=None):
     env["TEMP"] = tmp
     env["TMP"] = tmp
     env["GSV_EXIT_WITH_DSH"] = "0"
-    logf = open(SERVER_LOG, "a", encoding="utf-8", errors="replace")
-    logf.write("\n===== %s start =====\n" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-    logf.flush()
+
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
     try:
-        subprocess.Popen(
-            [runtime_py(cfg), "-s", "api_v2.py", "-a", API_HOST, "-p", str(API_PORT)],
-            cwd=gsv_dir(cfg), env=env, stdout=logf, stderr=logf,
-            creationflags=0x08000000,  # CREATE_NO_WINDOW
-        )
+        with open(SERVER_LOG, "a", encoding="utf-8", errors="replace") as logf:
+            logf.write("\n===== %s start =====\n" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+            logf.flush()
+            proc = subprocess.Popen(
+                [runtime_py(cfg), "-s", "api_v2.py", "-a", API_HOST, "-p", str(API_PORT)],
+                cwd=gsv_dir(cfg), env=env, stdout=logf, stderr=logf,
+                creationflags=creationflags,
+            )
+        _server_proc = proc
     except Exception as e:
         log("拉不起来：%s" % e)
         return False
@@ -161,9 +205,51 @@ def ensure_server(log, cfg=None):
             time.sleep(1.5)
             log("GSV 起来了（%.0f 秒）" % (time.time() - t0))
             return True
+        rc = proc.poll()
+        if rc is not None:
+            _server_proc = None
+            tail = _tail_server_log()
+            log("GSV 启动后异常退出（退出码 %s），详见 gsv-server.log" % rc)
+            msg = "GSV 启动后异常退出（退出码 %s）" % rc
+            if tail:
+                msg += "\n\n最近日志：\n" + tail
+            raise RuntimeError(msg)
         time.sleep(1.0)
     log("等了 5 分钟 9880 还没监听，看 gsv-server.log")
     return False
+
+
+def stop_server(log=None, only_owned=True):
+    """停止 GSV 服务。only_owned=True 时仅关闭由本程序拉起的实例。"""
+    global _server_proc
+    proc = _server_proc
+    if only_owned and proc is None:
+        return False
+
+    if port_open(0.3):
+        try:
+            urllib.request.urlopen(API + "/control?command=exit", timeout=2).read()
+            if log:
+                log("已向 GSV 发送退出指令")
+        except Exception:
+            pass
+
+    if proc is not None:
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        _server_proc = None
+
+    _loaded["gpt"] = _loaded["sovits"] = None
+    return True
 
 
 def _get(path, **query):
@@ -203,15 +289,60 @@ def load_weights(cfg, log, force=False):
 
 
 def ensure_ready(cfg, log):
-    miss = check_paths(cfg)
-    if miss:
-        raise RuntimeError("配置还没填好：\n" + "\n".join("· " + m for m in miss)
-                           + "\n\n请改 config.json（照 config.example.json 抄一份），"
-                             "或在「设置」页里填路径。")
-    if not ensure_server(log, cfg):
-        raise RuntimeError("GSV 服务没起来")
-    load_weights(cfg, log)
-    return True
+    with _lock_ready:
+        miss = check_paths(cfg)
+        if miss:
+            raise RuntimeError("配置还没填好：\n" + "\n".join("· " + m for m in miss)
+                               + "\n\n请改 config.json（照 config.example.json 抄一份），"
+                                 "或在「设置」页里填路径。")
+        if not ensure_server(log, cfg):
+            raise RuntimeError("GSV 服务没起来")
+        load_weights(cfg, log)
+        return True
+
+
+def _build_tts_payload(text, p, cfg, temp_bias=0.0):
+    """统一拼装发往 GPT-SoVITS /tts 的请求体。"""
+    temp = round(max(0.5, min(1.4, float(p["temp"]) + float(temp_bias))), 3)
+    return {
+        "text": text,
+        "text_lang": cfg["text_lang"],
+        "ref_audio_path": cfg["ref_audio"],
+        "prompt_text": cfg["prompt_text"],
+        "prompt_lang": cfg["prompt_lang"],
+        "top_k": int(p["top_k"]),
+        "top_p": float(p["top_p"]),
+        "temperature": temp,
+        "text_split_method": "cut5",
+        "batch_size": 1,
+        "speed_factor": float(p["speed"]),
+        "fragment_interval": float(cfg["fragment_interval"]),
+        "seed": -1,
+        "parallel_infer": True,
+        "repetition_penalty": float(cfg["repetition_penalty"]),
+        "media_type": "wav",
+    }
+
+
+def _chunk_cache_key(text, p, cfg):
+    """按文本、模型/参考音频路径与核心采样参数计算缓存指纹，防止调参或换模型误复用旧片。"""
+    sig = {
+        "text": text,
+        "gpt_weights": _expand(cfg.get("gpt_weights") or ""),
+        "sovits_weights": _expand(cfg.get("sovits_weights") or ""),
+        "ref_audio": _expand(cfg.get("ref_audio") or ""),
+        "prompt_text": cfg.get("prompt_text") or "",
+        "text_lang": cfg.get("text_lang", "zh"),
+        "prompt_lang": cfg.get("prompt_lang", "zh"),
+        "fragment_interval": round(float(cfg.get("fragment_interval", 0.30)), 4),
+        "repetition_penalty": round(float(cfg.get("repetition_penalty", 1.35)), 4),
+        "top_k": int(p["top_k"]),
+        "top_p": round(float(p["top_p"]), 4),
+        "temp": round(float(p["temp"]), 4),
+        "speed": round(float(p["speed"]), 4),
+    }
+    raw = json.dumps(sig, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    return hashlib.sha1(raw).hexdigest()[:12]
 
 
 # ---------------------------------------------------------------- text
@@ -220,14 +351,6 @@ BRACKET_RE = tp.BRACKET_RE
 SPLIT_RE = tp.SPLIT_RE
 split_sentences = tp.split_sentences
 _has_word = tp._has_word
-
-
-def _has_word(s):
-    return tp._has_word(s)
-
-
-def split_sentences(text):
-    return tp.split_sentences(text)
 
 
 def _params_for(word, k=1.0):
@@ -360,24 +483,7 @@ def synthesize(script, opts, log, overrides=None):
         p = parse_sentence(s, g_speed, g_pause, g_gain, forced=overrides.get(i - 1))
         if not p["text"]:
             continue
-        payload = {
-            "text": p["text"],
-            "text_lang": cfg["text_lang"],
-            "ref_audio_path": cfg["ref_audio"],
-            "prompt_text": cfg["prompt_text"],
-            "prompt_lang": cfg["prompt_lang"],
-            "top_k": int(p["top_k"]),
-            "top_p": float(p["top_p"]),
-            "temperature": max(0.5, min(1.4, float(p["temp"]) + temp_bias)),
-            "text_split_method": "cut5",
-            "batch_size": 1,
-            "speed_factor": float(p["speed"]),
-            "fragment_interval": float(cfg["fragment_interval"]),
-            "seed": -1,
-            "parallel_infer": True,
-            "repetition_penalty": float(cfg["repetition_penalty"]),
-            "media_type": "wav",
-        }
+        payload = _build_tts_payload(p["text"], p, cfg, temp_bias=temp_bias)
         t0 = time.time()
         raw = _post("/tts", payload)
         dur = time.time() - t0
@@ -447,11 +553,12 @@ def _safe_name(s):
     return s[:40] or "段落"
 
 
-def run_plan(plan, opts, log, progress=None, should_stop=None):
-    """按计划分片合成。已完成的片直接复用（断点续跑）。
+def run_plan(plan, opts, log, progress=None, should_stop=None, should_pause=None):
+    """按计划分片合成。同参数已完成的片直接复用（断点续跑 / 改音量停顿秒重拼）。
 
     progress(dict) 会被高频调用：done/total/para/eta/label
     should_stop() 返回 True 就停下，已完成的片保留。
+    should_pause() 返回 True 时在片间暂停等待恢复。
     """
     cfg = load_config()
     ensure_ready(cfg, log)
@@ -466,33 +573,24 @@ def run_plan(plan, opts, log, progress=None, should_stop=None):
     reused = 0
 
     for para in plan["paragraphs"]:
-        pieces = []
+        chunk_paths = []
         for ch in para["chunks"]:
+            while should_pause and should_pause():
+                if should_stop and should_stop():
+                    raise Stopped("已取消")
+                time.sleep(0.15)
             if should_stop and should_stop():
                 raise Stopped("已取消")
-            path = os.path.join(work, "p%03d_c%03d.wav" % (para["index"], ch["index"]))
+
+            p = tp.spec_params(ch["spec"], opts)
+            ckey = _chunk_cache_key(ch["text"], p, cfg)
+            path = os.path.join(work, "p%03d_c%03d_%s.wav" % (para["index"], ch["index"], ckey))
+            chunk_paths.append((path, p))
+
             if os.path.exists(path) and os.path.getsize(path) > 2000:
                 reused += 1
             else:
-                p = tp.spec_params(ch["spec"], opts)
-                payload = {
-                    "text": ch["text"],
-                    "text_lang": cfg["text_lang"],
-                    "ref_audio_path": cfg["ref_audio"],
-                    "prompt_text": cfg["prompt_text"],
-                    "prompt_lang": cfg["prompt_lang"],
-                    "top_k": int(p["top_k"]),
-                    "top_p": float(p["top_p"]),
-                    "temperature": float(p["temp"]),
-                    "text_split_method": "cut5",
-                    "batch_size": 1,
-                    "speed_factor": float(p["speed"]),
-                    "fragment_interval": float(cfg["fragment_interval"]),
-                    "seed": -1,
-                    "parallel_infer": True,
-                    "repetition_penalty": float(cfg["repetition_penalty"]),
-                    "media_type": "wav",
-                }
+                payload = _build_tts_payload(ch["text"], p, cfg)
                 try:
                     raw = _post("/tts", payload)
                 except Exception as e:
@@ -513,17 +611,17 @@ def run_plan(plan, opts, log, progress=None, should_stop=None):
                     "eta": round(eta, 1),
                 })
 
-        # 段落拼接：片与片之间补停顿
+        # 段落拼接：片与片之间补停顿，音量与停顿在此阶段动态生效
         merged = []
-        for ci, ch in enumerate(para["chunks"]):
-            path = os.path.join(work, "p%03d_c%03d.wav" % (para["index"], ch["index"]))
-            (params, frames) = _wav_parts(open(path, "rb").read())
-            p = tp.spec_params(ch["spec"], opts)
+        for ci, (path, p) in enumerate(chunk_paths):
+            with open(path, "rb") as f:
+                raw_wav = f.read()
+            (params, frames) = _wav_parts(raw_wav)
             g = _apply_gain(frames, p["gain"])
             if isinstance(g, tuple):
                 frames = g[0]
             merged.append((params, frames))
-            if ci < len(para["chunks"]) - 1:
+            if ci < len(chunk_paths) - 1:
                 merged.append((params, _silence(int(params[2] * p["pause"]), params)))
 
         fname = "%03d_%s.wav" % (para["index"] + 1, _safe_name(para["title"]))
@@ -574,7 +672,7 @@ def merge_paragraphs(paras, out_path):
 # ---------------------------------------------------------------- 临时 / 保留
 
 def clear_takes(keep=()):
-    """清空临时区（含 job / 段落 子目录）。keep=() 全删（关程序时用）。"""
+    """清空临时区（含 job / 段落 子目录）。keep=() 全删（关程序或手动清缓存时用）。"""
     if not os.path.isdir(TAKES):
         return 0
     keep = {os.path.abspath(k) for k in keep}
@@ -592,6 +690,22 @@ def clear_takes(keep=()):
         if os.path.abspath(root) != os.path.abspath(TAKES):
             try:
                 os.rmdir(root)
+            except Exception:
+                pass
+    return n
+
+
+def clear_para_outputs():
+    """仅清理段落拼接输出，保留 job 分片缓存以支持断点续跑与局部调参复用。"""
+    if not os.path.isdir(PARA_DIR):
+        return 0
+    n = 0
+    for fn in os.listdir(PARA_DIR):
+        p = os.path.join(PARA_DIR, fn)
+        if os.path.isfile(p):
+            try:
+                os.remove(p)
+                n += 1
             except Exception:
                 pass
     return n
